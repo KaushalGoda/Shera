@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shera</title>
+<style>
+:root{--bg:#10201d;--ink:#e9f2ee;--mute:#8fa9a2;--line:#27413b;--acc:#f2b84b;--bad:#ff7a6b;--panel:#17302b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:20px;max-width:560px;margin-inline:auto}
+h1{font-size:28px;margin:0 0 2px;letter-spacing:.5px}
+.sub{color:var(--mute);margin:0 0 20px}
+#mic{display:block;width:132px;height:132px;border-radius:50%;border:3px solid var(--acc);background:var(--panel);color:var(--acc);font-size:17px;font-weight:600;margin:18px auto}
+#mic.on{background:var(--acc);color:#10201d;animation:p 1.2s infinite}
+@keyframes p{50%{box-shadow:0 0 0 16px rgba(242,184,75,.18)}}
+@media (prefers-reduced-motion:reduce){#mic.on{animation:none}}
+.row{display:flex;gap:8px;margin:8px 0}
+input,select,textarea,button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;width:100%}
+button{cursor:pointer;width:auto}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--acc)}
+#log{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;min-height:120px;max-height:260px;overflow:auto}
+#log p{margin:0 0 8px}.u{color:var(--acc)}.s{color:var(--ink)}.e{color:var(--bad)}
+details{margin-top:16px;border-top:1px solid var(--line);padding-top:10px}
+summary{cursor:pointer;color:var(--mute)}
+label{display:block;color:var(--mute);font-size:14px;margin-top:10px}
+#go{background:var(--acc);color:#10201d;font-weight:600;border:0;margin-top:8px}
+.note{color:var(--mute);font-size:13px}
+</style>
+</head>
+<body>
+<h1>Shera</h1>
+<p class="sub">Say what you want. Shera opens the app or page for you.</p>
+
+<button id="mic" aria-label="Talk to Shera">Tap and speak</button>
+<div class="row"><input id="txt" placeholder="Or type a command"><button id="send">Send</button></div>
+<div class="row"><label style="margin:0;display:flex;gap:8px;align-items:center"><input type="checkbox" id="wake" style="width:auto"> Always listen for "Shera" (keep this tab open, screen on)</label></div>
+<div id="log" aria-live="polite"></div>
+<button id="go" style="display:none">Open it</button>
+
+<details>
+<summary>Settings</summary>
+<label>AI provider
+<select id="prov">
+<option value="openai">OpenAI-compatible (OpenAI, DeepSeek, Groq...)</option>
+<option value="gemini">Google Gemini</option>
+<option value="claude">Anthropic Claude</option>
+</select></label>
+<label>API key <input id="key" type="password" autocomplete="off"></label>
+<label>Base URL (OpenAI-compatible only) <input id="base" placeholder="https://api.openai.com/v1"></label>
+<label>Model <input id="model" placeholder="gpt-4o-mini / gemini-2.0-flash / claude-haiku-4-5"></label>
+<label>Extra blocked words, comma separated <textarea id="block" rows="2"></textarea></label>
+<div class="row"><button id="save">Save settings</button></div>
+<p class="note">Your key stays in this browser only and is sent only to the provider you pick. Without a key, Shera understands basic commands like "open YouTube", "call Mom 98xxxxxxxx", "search for ...", "navigate to ...", "set alarm 7:30".</p>
+</details>
+
+<script>
+const $=id=>document.getElementById(id);
+const store={get:k=>{try{return localStorage.getItem(k)||""}catch(e){return ""}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+["prov","key","base","model","block"].forEach(k=>{const v=store.get("shera_"+k);if(v)$(k).value=v});
+$("save").onclick=()=>{["prov","key","base","model","block"].forEach(k=>store.set("shera_"+k,$(k).value.trim()));say("Settings saved.")};
+
+const BLOCKED_REPLY="I cannot access secure or financial apps for your safety";
+const BLOCK_WORDS=["angel one","zerodha","kite","groww","google pay","gpay","phonepe","paytm","yono","sbi","hdfc","icici","axis bank","kotak","bhim","upi","bank","demat","upstox","digilocker","authenticator","authy","bitwarden","lastpass","1password","keepass","password","passcode","otp","mpin","pin","cvv","biometric","fingerprint","wallet","trading","netbanking"];
+const BLOCK_HOSTS=["bank","paytm","phonepe","zerodha","groww","angelone","upstox","hdfc","icici","kotak","sbi.co","axisbank","digilocker","gpay","pay.google"];
+const BLOCK_PKGS=["com.zerodha","com.nextbillion.groww","com.msf.angelone","com.angelbroking","com.phonepe","net.one97.paytm","com.google.android.apps.nbu.paisa","in.org.npci","com.sbi","com.snapwork.hdfc","com.csam.icici","com.axis","com.digilocker","authenticator","bitwarden","lastpass","onepassword","keepass","passwords"];
+function custom(){return $("block").value.toLowerCase().split(",").map(s=>s.trim()).filter(Boolean)}
+function wordHit(t,w){return new RegExp("(^|[^a-z0-9])"+w.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"([^a-z0-9]|$)","i").test(t)}
+function cmdBlocked(t){t=t.toLowerCase();return [...BLOCK_WORDS,...custom()].some(w=>wordHit(t,w))}
+function actionBlocked(a){
+  const s=JSON.stringify(a).toLowerCase();
+  if(BLOCK_PKGS.some(p=>s.includes(p))||BLOCK_HOSTS.some(h=>s.includes(h)))return true;
+  if(/settings/.test(s)&&/(security|lock|password|biometric|fingerprint|credential)/.test(s))return true;
+  return [...BLOCK_WORDS,...custom()].some(w=>wordHit(s,w));
+}
+
+const log=(c,t)=>{const p=document.createElement("p");p.className=c;p.textContent=t;$("log").appendChild(p);$("log").scrollTop=1e9};
+function say(t){log("s","Shera: "+t);try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);speechSynthesis.speak(u)}catch(e){}}
+
+const APPS={whatsapp:"com.whatsapp",youtube:"com.google.android.youtube",chrome:"com.android.chrome",maps:"com.google.android.apps.maps",instagram:"com.instagram.android",telegram:"org.telegram.messenger",gmail:"com.google.android.gm",spotify:"com.spotify.music",camera:"android.media.action.IMAGE_CAPTURE",photos:"com.google.android.apps.photos",facebook:"com.facebook.katana",twitter:"com.twitter.android",x:"com.twitter.android",linkedin:"com.linkedin.android",netflix:"com.netflix.mediaclient",calendar:"com.google.android.calendar",clock:"com.google.android.deskclock",contacts:"com.google.android.contacts",phone:"com.google.android.dialer",messages:"com.google.android.apps.messaging",drive:"com.google.android.apps.docs",meet:"com.google.android.apps.tachyon",amazon:"in.amazon.mShop.android.shopping",flipkart:"com.flipkart.android",swiggy:"in.swiggy.android",zomato:"com.application.zomato"};
+const SETT={wifi:"android.settings.WIFI_SETTINGS",bluetooth:"android.settings.BLUETOOTH_SETTINGS",display:"android.settings.DISPLAY_SETTINGS",sound:"android.settings.SOUND_SETTINGS",battery:"android.intent.action.POWER_USAGE_SUMMARY",location:"android.settings.LOCATION_SOURCE_SETTINGS",airplane:"android.settings.AIRPLANE_MODE_SETTINGS",data:"android.settings.DATA_ROAMING_SETTINGS",apps:"android.settings.APPLICATION_SETTINGS"};
+const enc=encodeURIComponent;
+function intentFor(a){
+  const t=a.type;
+  if(t==="OPEN_URL"&&/^https?:\/\//i.test(a.url))return a.url;
+  if(t==="SEARCH")return "https://www.google.com/search?q="+enc(a.query);
+  if(t==="YOUTUBE")return "https://www.youtube.com/results?search_query="+enc(a.query);
+  if(t==="NAVIGATE")return "https://www.google.com/maps/dir/?api=1&destination="+enc(a.place);
+  if(t==="MAPS_SEARCH")return "https://www.google.com/maps/search/?api=1&query="+enc(a.query);
+  if(t==="CALL")return "tel:"+String(a.number).replace(/[^\d+]/g,"");
+  if(t==="SMS")return "sms:"+String(a.number||"").replace(/[^\d+]/g,"")+"?body="+enc(a.text||"");
+  if(t==="EMAIL")return "mailto:"+(a.to||"")+"?subject="+enc(a.subject||"")+"&body="+enc(a.body||"");
+  if(t==="WHATSAPP"){const n=String(a.number||"").replace(/[^\d]/g,"");return "https://wa.me/"+n+"?text="+enc(a.text||"")}
+  if(t==="ALARM"){const h=+a.hour,m=+a.minute||0;if(!(h>=0&&h<24&&m>=0&&m<60))return null;return `intent:#Intent;action=android.intent.action.SET_ALARM;i.android.intent.extra.alarm.HOUR=${h};i.android.intent.extra.alarm.MINUTES=${m};B.android.intent.extra.alarm.SKIP_UI=false;end`}
+  if(t==="TIMER"){const s=+a.seconds;if(!(s>0))return null;return `intent:#Intent;action=android.intent.action.SET_TIMER;i.android.intent.extra.alarm.LENGTH=${s|0};end`}
+  if(t==="SETTINGS"){const k=SETT[String(a.page).toLowerCase()];return k?`intent:#Intent;action=${k};end`:null}
+  if(t==="OPEN_APP"){const p=APPS[String(a.app).toLowerCase()];if(!p)return null;
+    if(p.startsWith("android."))return `intent:#Intent;action=${p};end`;
+    return `intent://#Intent;package=${p};end`}
+  return null;
+}
+
+let pending=null;
+function run(a){
+  if(!a||a.type==="SPEAK")return;
+  if(actionBlocked(a)){say(BLOCKED_REPLY);return}
+  const url=intentFor(a);
+  if(!url){say("I can't do that from a web page.");return}
+  pending=url;$("go").style.display="block";
+  try{location.href=url}catch(e){}
+}
+$("go").onclick=()=>{if(pending)location.href=pending};
+
+function localParse(t){
+  t=t.toLowerCase().trim();let m;
+  if(m=t.match(/^(?:open|launch|start)\s+(.+)$/)){const n=m[1].replace(/\bapp\b/,"").trim();if(APPS[n])return{say:"Opening "+n,action:{type:"OPEN_APP",app:n}};if(SETT[n.replace(/ settings?/,"")])return{say:"Opening settings",action:{type:"SETTINGS",page:n.replace(/ settings?/,"")}}}
+  if(m=t.match(/^(?:play|watch)\s+(.+?)(?:\s+on youtube)?$/))return{say:"Searching YouTube",action:{type:"YOUTUBE",query:m[1]}};
+  if(m=t.match(/^(?:search|google|look up)(?: for)?\s+(.+)$/))return{say:"Searching",action:{type:"SEARCH",query:m[1]}};
+  if(m=t.match(/^(?:navigate|directions|take me)(?: to)?\s+(.+)$/))return{say:"Starting navigation",action:{type:"NAVIGATE",place:m[1]}};
+  if(m=t.match(/^call\s+.*?(\+?[\d\s-]{6,})$/))return{say:"Calling",action:{type:"CALL",number:m[1]}};
+  if(m=t.match(/^(?:set )?alarm(?: for| at)?\s+(\d{1,2})(?::|\s)?(\d{2})?\s*(am|pm)?/)){let h=+m[1];if(m[3]==="pm"&&h<12)h+=12;if(m[3]==="am"&&h===12)h=0;return{say:"Setting alarm",action:{type:"ALARM",hour:h,minute:+(m[2]||0)}}}
+  return null;
+}
+
+const SYS=`You are Shera, a voice assistant that runs inside a web page on an Android phone. You cannot tap or read other apps; you can only launch things. Reply with ONLY compact JSON: {"say":"short spoken confirmation","action":ACTION}. ACTION is one of:
+{"type":"OPEN_APP","app":"whatsapp|youtube|chrome|maps|instagram|telegram|gmail|spotify|camera|photos|facebook|x|linkedin|netflix|calendar|clock|contacts|phone|messages|drive|meet|amazon|flipkart|swiggy|zomato"}
+{"type":"OPEN_URL","url":"https://..."} {"type":"SEARCH","query":""} {"type":"YOUTUBE","query":""} {"type":"NAVIGATE","place":""} {"type":"MAPS_SEARCH","query":""}
+{"type":"CALL","number":""} {"type":"SMS","number":"","text":""} {"type":"WHATSAPP","number":"with country code","text":""} {"type":"EMAIL","to":"","subject":"","body":""}
+{"type":"ALARM","hour":0-23,"minute":0-59} {"type":"TIMER","seconds":n} {"type":"SETTINGS","page":"wifi|bluetooth|display|sound|battery|location|airplane|data|apps"} {"type":"SPEAK"}
+Use SPEAK when the request can't be done or needs an answer only. Never touch banking, payment, UPI, trading, authenticator, password or security settings; reply SPEAK and say you cannot access secure or financial apps. Keep "say" under 12 words. The user's language may be English, Hindi or Gujarati; reply in the same language.`;
+
+async function ask(cmd){
+  const prov=$("prov").value,key=$("key").value.trim(),model=$("model").value.trim();
+  let txt;
+  if(prov==="gemini"){
+    const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model||"gemini-2.0-flash"}:generateContent?key=${key}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({systemInstruction:{parts:[{text:SYS}]},contents:[{role:"user",parts:[{text:cmd}]}],generationConfig:{responseMimeType:"application/json"}})});
+    const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);txt=j.candidates[0].content.parts[0].text;
+  }else if(prov==="claude"){
+    const r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:model||"claude-haiku-4-5",max_tokens:300,system:SYS,messages:[{role:"user",content:cmd}]})});
+    const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);txt=j.content[0].text;
+  }else{
+    const base=($("base").value.trim()||"https://api.openai.com/v1").replace(/\/$/,"");
+    const r=await fetch(base+"/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+key},body:JSON.stringify({model:model||"gpt-4o-mini",messages:[{role:"system",content:SYS},{role:"user",content:cmd}],temperature:0})});
+    const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);txt=j.choices[0].message.content;
+  }
+  const m=txt.match(/\{[\s\S]*\}/);if(!m)throw new Error("Bad reply from AI");
+  return JSON.parse(m[0]);
+}
+
+async function handle(cmd){
+  cmd=cmd.trim();if(!cmd)return;
+  log("u","You: "+cmd);
+  if(cmdBlocked(cmd)){say(BLOCKED_REPLY);return}
+  let plan=localParse(cmd);
+  if(!plan&&$("key").value.trim()){
+    try{plan=await ask(cmd)}catch(e){log("e","AI error: "+e.message);say("I could not reach the AI.");return}
+  }
+  if(!plan){say("Add an API key in Settings for that, or try a simpler command.");return}
+  if(plan.action&&actionBlocked(plan.action)){say(BLOCKED_REPLY);return}
+  say(plan.say||"Done.");
+  run(plan.action);
+}
+
+// Speech recognition
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let rec=null,mode="idle",armed=false;
+function startRec(continuous){
+  if(!SR){say("Voice input needs Chrome on Android. You can type instead.");return}
+  stopRec();
+  rec=new SR();rec.lang=navigator.language||"en-IN";rec.continuous=continuous;rec.interimResults=false;
+  rec.onresult=e=>{
+    for(let i=e.resultIndex;i<e.results.length;i++){
+      if(!e.results[i].isFinal)continue;
+      const t=e.results[i][0].transcript.trim();
+      if(mode==="wake"){
+        const k=t.toLowerCase().search(/\b(shera|shira|sheera|sherra)\b/);
+        if(k<0)continue;
+        const rest=t.slice(k).replace(/^\w+[,\s]*/,"").trim();
+        if(rest)handle(rest);else{armed=true;say("Yes?")}
+      }else if(armed){armed=false;handle(t)}
+      else handle(t);
+    }
+  };
+  rec.onend=()=>{$("mic").classList.remove("on");if(mode==="wake"&&$("wake").checked)setTimeout(()=>startRec(true),300);else if(mode==="wake"){}};
+  rec.onerror=e=>{if(e.error==="not-allowed"){log("e","Microphone permission denied.");$("wake").checked=false;mode="idle"}};
+  try{rec.start();$("mic").classList.add("on")}catch(e){}
+}
+function stopRec(){try{rec&&(rec.onend=null,rec.abort())}catch(e){}$("mic").classList.remove("on")}
+$("mic").onclick=()=>{mode="tap";$("wake").checked=false;startRec(false);$("mic").textContent="Listening..."; setTimeout(()=>$("mic").textContent="Tap and speak",4000)};
+$("wake").onchange=()=>{if($("wake").checked){mode="wake";startRec(true);say("Listening for Shera.")}else{mode="idle";stopRec()}};
+$("send").onclick=()=>{const v=$("txt").value;$("txt").value="";handle(v)};
+$("txt").addEventListener("keydown",e=>{if(e.key==="Enter")$("send").click()});
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stopRec();else if($("wake").checked){mode="wake";startRec(true)}});
+log("s","Shera: Ready. Tap the mic, or turn on always-listen.");
+</script>
+</body>
+</html>
